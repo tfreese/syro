@@ -1,21 +1,6 @@
 org.apache.ant:ant:1.10.18
 org.apache.ant:ant-launcher:1.10.18
 
-ant.lifecycleLogLevel = "INFO"
-
-###################################################################################################
-ant.importBuild ist not ConfigurationCache (CC) compatible!
-
-// Register ANT-Tasks as Gradle-Tasks with Prefix "ant-" in Group "other".
-ant.importBuild("ant_build.xml") { antTargetName -> "ant-" + antTargetName }
-
-// Set group property for all Ant tasks.
-tasks.matching { task -> task.name.startsWith("ant-") }.configureEach{ group = "ant" }
-
-"ant-target" {
-    ant.properties["version"] = version
-}
-
 ###################################################################################################
 Or as JavaExec
 
@@ -66,161 +51,89 @@ tasks.register("createHelp", JavaExec) {
     args("myAntTask")
 }
 
-###################################################################################################
-Direct ANT usage.
+# AntExec.java
 
-tasks.register("antDemo") {
-    group = "MyTasks"
-
-    doLast {
-        ant.lifecycleLogLevel = "INFO"
-
-        ant.echo("Hello with ant: " + project.name)
-
-        Directory downloadFolder = layout.buildDirectory.dir("download").get()
-
-        delete(downloadFolder)
-        mkdir(downloadFolder)
-
-        println("exists build/download/get.html: " + downloadFolder.file("get.html").getAsFile().exists())
-        println("exists build/download/get.html: " + file("$project.rootDir/build/download/get.html").exists())
-
-        ant.get(src: "https://ant.apache.org/manual/Tasks/get.html",
-                dest: downloadFolder,
-                verbose: true
-        )
-
-        ant.get(dest: downloadFolder, verbose: true) {
-            url(url: "https://ant.apache.org/manual/Tasks/echo.html")
-            url(url: "https://ant.apache.org/manual/Tasks/copy.html")
-        }
-
-        def path = ant.path {
-            fileset(dir: downloadFolder, includes: " **/*.html")
-        }
-
-        path.list().each {
-            println(it)
-        }
-
-        fileTree(downloadFolder).each { println it }
-        // fileTree(dir: downloadFolder, include: '**/*.html').each { println it }
-
-        ant.sync(todir: layout.buildDirectory.dir("synced").get(), overwrite: true, verbose: true) {
-            fileset(dir: downloadFolder)
-        }
-
-        // Funktioniert nicht, wegen Fehler: "Could not find method from() for arguments ..."
-        // sync {
-        //     from layout.buildDirectory.dir("download")
-        //     into layout.buildDirectory.dir("synced")
-        //     preserve {
-        //         include("extraDir/**")
-        //         include("dir1/**")
-        //         exclude("dir1/extra.txt")
-        //     }
-        // }
-
-        myMethod(layout.buildDirectory)
-    }
-}
-
-def myMethod(Provider<Directory> directoryProvider) {
-    println(directoryProvider.get())
-}
-
-###################################################################################################
-As AntExec Task.
-
-build-logic/:
+package de.freese.gradle;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 
 import javax.inject.Inject;
 
+import org.gradle.api.file.ConfigurableFileCollection;
 import org.gradle.api.file.ConfigurableFileTree;
-import org.gradle.api.file.DirectoryProperty;
-import org.gradle.api.file.ProjectLayout;
 import org.gradle.api.file.RegularFileProperty;
 import org.gradle.api.model.ObjectFactory;
-import org.gradle.api.provider.MapProperty;
+import org.gradle.api.provider.ListProperty;
 import org.gradle.api.provider.Property;
 import org.gradle.api.provider.ProviderFactory;
+import org.gradle.api.tasks.Classpath;
 import org.gradle.api.tasks.Input;
 import org.gradle.api.tasks.InputFile;
-import org.gradle.api.tasks.Internal;
 import org.gradle.api.tasks.JavaExec;
 import org.gradle.api.tasks.Optional;
 
 /**
- * CC-kompatiblen JavaExec-Task für die Ausführung von Ant-Targets über den in Gradle eingebetteten Ant.
+ * CC-kompatiblen JavaExec-Task für die Ausführung von Ant-Targets.
  *
- * <p>Verwendung in build.gradle:</p>
+ * <p>Verwendung in build.gradle.kts:</p>
  * <pre>{@code
- * tasks.register('myTarget', AntExec) {
- *     antTarget = 'compile'
+ * val antClasspath = configurations.create("antClasspath")
+ *
+ * dependencies {
+ *     antClasspath("org.apache.ant:ant:1.10.18")
+ *     antClasspath("org.apache.ant:ant-launcher:1.10.18")
  * }
  *
- * @Input = Wert beeinflusst das Ergebnis des Tasks.
- * @Internal = Kein Teil der Task-Signatur.
+ * tasks.register<AntExec>("myTarget") {
+ *     antBuildFile.set(layout.projectDirectory.file("build.xml"))
+ *     antTarget.set("compile")
+ *     antParameters.add("-Denv=local")
+ *     antParameters.add("-Dfoo=bar")
+ *     antParameters.add("-verbose")
+ *     classpathConfiguration.from(configurations.named("antClasspath"))
  * }
- * </pre>
- *
+ * }</pre>
  */
-@SuppressWarnings("ConstructorNotProtectedInAbstractClass")
+@SuppressWarnings({"ConstructorNotProtectedInAbstractClass", "OverridableMethodCallDuringObjectConstruction"})
 public abstract class AntExec extends JavaExec {
     /**
      * Constructor MUST be public even in abstract Classes!
      */
-    // @SuppressWarnings("java:S5993")
+    @SuppressWarnings("java:S5993")
     public AntExec() {
         super();
 
-        setDescription("Führt ein Ant-Target über embedded Ant aus (CC-kompatibel)");
         getMainClass().set("org.apache.tools.ant.launch.Launcher");
         setMaxHeapSize("512m");
-
-        // Conventions (überschreibbar pro Task).
-        getAntBuildFile().convention(getLayout().getProjectDirectory().file("build.xml"));
-        getBaseDir().convention(getLayout().getProjectDirectory());
-        getAntProperties().convention(Collections.emptyMap());
-
-        // Gradle-Home: System-Property hat Vorrang vor Env-Variable.
-        getGradleHomePath().convention(
-                getProviders().systemProperty("gradle.home")
-                        .orElse(getProviders().environmentVariable("GRADLE_HOME"))
-        );
-
-        // Classpath: Embedded Ant aus der Gradle-Distribution
-        // final Provider<String> gradleHome = getProviders().systemProperty("gradle.home")
-        //         .orElse(getProviders().environmentVariable("GRADLE_HOME"))
-        //         .orElse(getProject().getGradle().getGradleHomeDir().getAbsolutePath());
-        //
-        // setClasspath(getProject().fileTree(gradleHome.get() + "/lib", tree -> {
-        //     tree.include("ant-*.jar");
-        //     tree.include("ant-launcher-*.jar");
-        // }));
-
-        // Ant steuert Up-to-Date-Logik selbst.
-        // getOutputs().upToDateWhen(task -> false);
     }
 
     @Override
     public void exec() {
-        // Classpath lazy in der Execution-Phase auflösen.
-        setClasspath(resolveAntClasspath());
+        if (!getAntBuildFile().isPresent()) {
+            throw new IllegalStateException("Parameter 'antBuildFile' ist nicht gesetzt.");
+        }
+
+        if (!getAntTarget().isPresent()) {
+            throw new IllegalStateException("Parameter 'antTarget' ist nicht gesetzt.");
+        }
+
+        if (getAntTarget().get().trim().isEmpty()) {
+            throw new IllegalStateException("Parameter 'antTarget' darf nicht leer sein.");
+        }
+
+        // Konfigurierter Classpath hat Vorrang; Fallback auf embedded Ant aus Gradle-Home.
+        final ConfigurableFileCollection configuredClasspath = getClasspathConfiguration();
+        setClasspath(configuredClasspath.isEmpty() ? resolveAntClasspath() : configuredClasspath);
+
+        final String antBuildFile = getAntBuildFile().get().getAsFile().getAbsolutePath();
 
         final List<String> arguments = new ArrayList<>();
         arguments.add("-f");
-        arguments.add(getAntBuildFile().get().getAsFile().getAbsolutePath());
-        arguments.add("-Dbasedir=" + getBaseDir().get().getAsFile().getAbsolutePath());
+        arguments.add(antBuildFile);
 
-        // Zusätzliche -D Properties.
-        getAntProperties().get().forEach((key, value) ->
-                arguments.add("-D" + key + "=" + value)
-        );
+        // Zusätzliche Ant-Parameter, z. B. -Dkey=value oder -verbose.
+        arguments.addAll(getAntParameters().getOrElse(List.of()));
 
         // Ant-Target als letztes Argument.
         arguments.add(getAntTarget().get());
@@ -231,47 +144,31 @@ public abstract class AntExec extends JavaExec {
     }
 
     /**
-     * Pfad zur Ant-Build-Datei (Default: ant-client-integration.xml).
+     * Pfad zur Ant-Build-Datei (mandatory).
      */
     @InputFile
     public abstract RegularFileProperty getAntBuildFile();
 
-    // @Classpath
-    // @Internal
-    // @PathSensitive(PathSensitivity.RELATIVE)
-    // public abstract ConfigurableFileCollection getAntClasspath();
-
     /**
-     * Zusätzliche Ant-Properties als Map (-Dkey=value).
+     * Zusätzliche Ant-Parameter, z. B. {@code -Dkey=value} oder {@code -verbose}.
      **/
     @Input
     @Optional
-    public abstract MapProperty<String, String> getAntProperties();
+    public abstract ListProperty<String> getAntParameters();
 
     /**
-     * Das auszuführende Ant-Target.
+     * Das auszuführende Ant-Target (mandatory).
      */
     @Input
     public abstract Property<String> getAntTarget();
 
     /**
-     * basedir für Ant (Default: Projektverzeichnis).
+     * Optionaler Ant-Classpath (z. B. aus einer Gradle-Configuration).
+     * <p>Wenn leer, wird auf {@link #resolveAntClasspath()} zurückgefallen.</p>
      */
-    @Internal
-    public abstract DirectoryProperty getBaseDir();
-
-    /**
-     * Pfad zum Gradle-Home-Verzeichnis.
-     * <p>Convention: System-Property {@code gradle.home} → Env {@code GRADLE_HOME}.</p>
-     * <p>Wird vom Gradle Wrapper automatisch gesetzt.</p>
-     */
-    @Internal
-    public abstract Property<String> getGradleHomePath();
-
-    // Injizierte Services (CC-sicher).
-
-    @Inject
-    protected abstract ProjectLayout getLayout();
+    @Classpath
+    @Optional
+    public abstract ConfigurableFileCollection getClasspathConfiguration();
 
     @Inject
     protected abstract ObjectFactory getObjects();
@@ -284,14 +181,16 @@ public abstract class AntExec extends JavaExec {
      * Wird erst in der Execution-Phase aufgerufen – keine Project-Referenz nötig.
      */
     private ConfigurableFileTree resolveAntClasspath() {
-        final String home = getGradleHomePath().getOrNull();
+        final String home = getProviders().systemProperty("gradle.home")
+                .orElse(getProviders().environmentVariable("GRADLE_HOME"))
+                .getOrNull();
 
         if (home == null) {
             final String message = """
                     %s:
                     Gradle-Home konnte nicht ermittelt werden.
-                    Setze 'gradleHomePath' explizit, die System-Property 'gradle.home' oder die Umgebungsvariable 'GRADLE_HOME'.
-                    """;
+                    Setze die System-Property 'gradle.home' oder die Umgebungsvariable 'GRADLE_HOME'.
+                    """.formatted(getClass().getSuperclass().getSimpleName()); // AntExec_Decorated -> AntExec
 
             getLogger().error(message);
 
@@ -307,43 +206,148 @@ public abstract class AntExec extends JavaExec {
     }
 }
 
-build.gradle:
+###################################################################################################
 
-import de.gradle.java.AntExec
+# antexec.gradle.kts
 
-Groovy:
-tasks.register("createAntExec", AntExec) {
-    group = "myTasks"
-    description = "Führt ANT aus"
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.ConfigurableFileTree
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.model.ObjectFactory
+import org.gradle.api.provider.ListProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.provider.ProviderFactory
+import org.gradle.api.tasks.Classpath
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.JavaExec
+import org.gradle.api.tasks.Optional
+import org.gradle.api.tasks.TaskAction
+import javax.inject.Inject
 
-    // Use Build-Cache, default active for Jar-Tasks.
-    inputs.dir(layout.projectDirectory.dir("src").dir("main").dir("resources"))
-    outputs.dir(layout.projectDirectory.dir("dist"))
+/**
+ * CC-kompatiblen JavaExec-Task für die Ausführung von Ant-Targets.
+ *
+ * <p>Verwendung in build.gradle.kts:</p>
+ * <pre>{@code
+ * apply(from = "build-logic/src/main/java/de/d99qaia/gradle/antexec.gradle.kts")
+ *
+ * val antClasspath = configurations.create("antClasspath")
+ *
+ * dependencies {
+ *     antClasspath("org.apache.ant:ant:1.10.18")
+ *     antClasspath("org.apache.ant:ant-launcher:1.10.18")
+ * }
+ *
+ * tasks.register<AntExec>("myTarget") {
+ *     antBuildFile.set(layout.projectDirectory.file("build.xml"))
+ *     antTarget.set("compile")
+ *     antParameters.add("-Denv=local")
+ *     antParameters.add("-Dfoo=bar")
+ *     antParameters.add("-verbose")
+ *     classpathConfiguration.from(configurations.named("antClasspath"))
+ * }
+ * }</pre>
+ */
+abstract class AntExec : JavaExec() {
+    init {
+        mainClass.set("org.apache.tools.ant.launch.Launcher")
+        maxHeapSize = "512m"
+    }
 
-    antBuildFile = layout.projectDirectory.file("ant-help.xml")
-    antTarget = "createHelp"
-    gradleHomePath = gradle.gradleHomeDir.absolutePath
+    @TaskAction
+    override fun exec() {
+        if (!antBuildFile.isPresent) {
+            throw IllegalStateException("Parameter 'antBuildFile' ist nicht gesetzt.")
+        }
 
-    // antProperties = ["build.env": "production", "verbose": "true"]
-    // baseDir = layout.projectDirectory.dir("legacy")
-    // gradleHomePath = "/opt/gradle/8.12"
+        if (!antTarget.isPresent) {
+            throw IllegalStateException("Parameter 'antTarget' ist nicht gesetzt.")
+        }
+
+        if (antTarget.get().isBlank()) {
+            throw IllegalStateException("Parameter 'antTarget' darf nicht leer sein.")
+        }
+
+        // Konfigurierter Classpath hat Vorrang; Fallback auf embedded Ant aus Gradle-Home.
+        val configuredClasspath = classpathConfiguration
+        classpath = if (configuredClasspath.isEmpty) resolveAntClasspath() else configuredClasspath
+
+        val antBuildFilePath = antBuildFile.get().asFile.absolutePath
+
+        val arguments = mutableListOf("-f", antBuildFilePath)
+
+        // Zusätzliche Ant-Parameter, z. B. -Dkey=value oder -verbose.
+        arguments.addAll(antParameters.orNull ?: emptyList())
+
+        // Ant-Target als letztes Argument.
+        arguments.add(antTarget.get())
+
+        args = arguments
+
+        super.exec()
+    }
+
+    /**
+     * Pfad zur Ant-Build-Datei (mandatory).
+     */
+    @get:InputFile
+    abstract val antBuildFile: RegularFileProperty
+
+    /**
+     * Zusätzliche Ant-Parameter, z. B. {@code -Dkey=value} oder {@code -verbose}.
+     **/
+    @get:Input
+    @get:Optional
+    abstract val antParameters: ListProperty<String>
+
+    /**
+     * Das auszuführende Ant-Target (mandatory).
+     */
+    @get:Input
+    abstract val antTarget: Property<String>
+
+    /**
+     * Optionaler Ant-Classpath (z. B. aus einer Gradle-Configuration).
+     * <p>Wenn leer, wird auf {@link #resolveAntClasspath()} zurückgefallen.</p>
+     */
+    @get:Classpath
+    @get:Optional
+    abstract val classpathConfiguration: ConfigurableFileCollection
+
+    @get:Inject
+    protected abstract val objects: ObjectFactory
+
+    @get:Inject
+    protected abstract val providers: ProviderFactory
+
+    /**
+     * Löst die Ant-JARs aus der Gradle-Distribution auf.
+     * Wird erst in der Execution-Phase aufgerufen – keine Project-Referenz nötig.
+     */
+    private fun resolveAntClasspath(): ConfigurableFileTree {
+        val home = providers.systemProperty("gradle.home")
+            .orElse(providers.environmentVariable("GRADLE_HOME"))
+            .orNull
+
+        if (home == null) {
+            val message = """
+                %s:
+                Gradle-Home konnte nicht ermittelt werden.
+                Setze die System-Property 'gradle.home' oder die Umgebungsvariable 'GRADLE_HOME'.
+            """.trimIndent().format(javaClass.superclass.simpleName)
+
+            logger.error(message)
+
+            throw IllegalStateException(message)
+        }
+
+        val antJars = objects
+            .fileTree()
+            .from("$home/lib")
+        antJars.include("ant-*.jar", "ant-launcher-*.jar")
+
+        return antJars
+    }
 }
 
-Kotlin:
-tasks.register<AntExec>("createAntExec") {
-    group = "myTasks"
-    description = "Erstellt hilfe.jar"
-
-    // Use Build-Cache, default active for Jar-Tasks.
-    inputs.dir(projectDir.dir("src").dir("main").dir("resources"))
-    outputs.dir(projectDir.dir("dist"))
-
-    antBuildFile.set(projectDir.file("ant-help.xml"))
-    antTarget.set("createHelp")
-    gradleHomePath.set(gradleHome.normalize().absolutePath)
-
-    // antProperties.set(mapOf("build.env" to "production", "verbose" to "true"))
-    // baseDir.set(projectDir.dir("legacy"))
-    // gradleHomePath.set("/opt/gradle/9.5.1")
-}
-tasks.named("build") { finalizedBy("createAntExec") }
